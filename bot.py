@@ -10,7 +10,7 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 WEB_APP_URL = os.getenv("WEB_APP_URL")
 
 if not BOT_TOKEN or not WEB_APP_URL:
-  raise RuntimeError(".env ফাইলে BOT_TOKEN এবং WEB_APP_URL সেট করুন।")
+  raise RuntimeError(".env file-e BOT_TOKEN ebong WEB_APP_URL set korun.")
 
 MONTHS = [
     "jan",
@@ -45,20 +45,31 @@ MONTH_BN = {
 MONTH_ALIASES = {
     "jan": "jan",
     "ian": "jan",
+    "january": "jan",
     "feb": "feb",
+    "february": "feb",
     "mar": "mar",
+    "march": "mar",
     "apr": "apr",
     "app": "apr",
+    "april": "apr",
     "may": "may",
     "jun": "jun",
     "iun": "jun",
+    "june": "jun",
     "jul": "jul",
+    "july": "jul",
     "aug": "aug",
+    "august": "aug",
     "sep": "sep",
     "sap": "sep",
+    "september": "sep",
     "oct": "oct",
+    "october": "oct",
     "nov": "nov",
+    "november": "nov",
     "dec": "dec",
+    "december": "dec",
 }
 
 FIELD_BN = {
@@ -75,6 +86,19 @@ def post_sheet(payload):
   r = requests.post(WEB_APP_URL, json=payload, timeout=25)
   r.raise_for_status()
   return r.json()
+
+
+def normalize_month(token):
+  return MONTH_ALIASES.get((token or "").strip().lower())
+
+
+def is_amount(token):
+  cleaned = (token or "").replace(",", "").strip()
+  try:
+    float(cleaned)
+    return True
+  except ValueError:
+    return False
 
 
 def main_menu_keyboard():
@@ -120,6 +144,11 @@ def multi_month_keyboard(selected_months):
   kb.add(
       types.InlineKeyboardButton(
           "✔️ সিলেক্টেড মাস দিয়ে এগিয়ে যান", callback_data="mdone"
+      )
+  )
+  kb.add(
+      types.InlineKeyboardButton(
+          "📝 লাইনেই মাস লিখব (Skip)", callback_data="mskip"
       )
   )
   kb.add(
@@ -224,10 +253,11 @@ def on_callback(call):
   elif data == "menu_mbill":
     user_state[chat_id] = {"step": "mbill_months", "months": []}
     bot.edit_message_text(
-        "📋 এক বা একাধিক মাস সিলেক্ট করুন, তারপর নিচের বাটনে চাপুন:",
+        "📋 মাস সিলেক্ট করুন অথবা সরাসরি **লাইনেই মাস লিখে** এগিয়ে যান:",
         chat_id,
         call.message.message_id,
         reply_markup=multi_month_keyboard([]),
+        parse_mode="Markdown",
     )
 
   elif data.startswith("mtoggle:"):
@@ -257,10 +287,22 @@ def on_callback(call):
   elif data == "mreset":
     user_state[chat_id] = {"step": "mbill_months", "months": []}
     bot.edit_message_text(
-        "📋 সিলেকশন রিসেট হয়েছে। এক বা একাধিক মাস সিলেক্ট করুন:",
+        "📋 সিলেকশন রিসেট হয়েছে। মাস সিলেক্ট করুন বা লাইনেই মাস লিখুন:",
         chat_id,
         call.message.message_id,
         reply_markup=multi_month_keyboard([]),
+        parse_mode="Markdown",
+    )
+
+  elif data == "mskip":
+    user_state[chat_id] = {"step": "mbill_list", "months": []}
+    bot.send_message(
+        chat_id,
+        "📋 প্রতি লাইনে **আইডি, টাকা এবং মাস** লিখুন:\n"
+        "`28353 500 feb`\n"
+        "`28354 800 jan`\n"
+        "`28355 800000 apr`",
+        parse_mode="Markdown",
     )
 
   elif data == "mdone":
@@ -268,7 +310,9 @@ def on_callback(call):
     selected = st.get("months", []) if st else []
     if not selected:
       bot.answer_callback_query(
-          call.id, "⚠️ অন্তত ১টি মাস সিলেক্ট করুন!", show_alert=True
+          call.id,
+          "⚠️ মাস সিলেক্ট করুন অথবা 'লাইনেই মাস লিখব (Skip)' চাপুন!",
+          show_alert=True,
       )
       return
     st["step"] = "mbill_list"
@@ -276,9 +320,9 @@ def on_callback(call):
     bot.send_message(
         chat_id,
         f"📋 মাস: **{chosen_text}**\n"
-        "প্রতি লাইনে আইডি এবং টাকা লিখুন:\n"
-        "• সব মাসে একই টাকা: `28001 500`\n"
-        "• মাস অনুযায়ী আলাদা টাকা: `28001 500 600`",
+        "প্রতি লাইনে লিখুন:\n"
+        "• লাইনে মাস দিলে: `28353 500 feb`\n"
+        "• মাস না দিলে (সিলেক্টেড মাসে বসবে): `28353 500`",
         parse_mode="Markdown",
     )
 
@@ -335,6 +379,53 @@ def on_callback(call):
     )
 
 
+def parse_mbill_line(line, selected_months):
+  """
+  Support formats per line:
+  1) 28353 500 feb          -> id=28353, amt=500, month=feb
+  2) 28353 feb 500          -> id=28353, amt=500, month=feb
+  3) 28353 500              -> uses selected_months (all get 500)
+  4) 28353 500 600          -> maps amounts to selected_months in order
+  5) 28353 500 feb 600 mar  -> pairs of amount + month
+  """
+  tokens = line.split()
+  if len(tokens) < 2:
+    return []
+
+  uid = tokens[0]
+  rest = tokens[1:]
+
+  # Check if rest has explicit month names
+  has_explicit_month = any(normalize_month(t) is not None for t in rest)
+
+  entries = []
+  if has_explicit_month:
+    current_amt = None
+    for t in rest:
+      m = normalize_month(t)
+      if m:
+        if current_amt is not None:
+          entries.append({"id": uid, "month": m, "amount": current_amt})
+          current_amt = None
+      elif is_amount(t):
+        current_amt = t.replace(",", "").strip()
+  else:
+    if not selected_months:
+      return []
+    amts = [t.replace(",", "").strip() for t in rest if is_amount(t)]
+    if not amts:
+      return []
+    if len(amts) == 1:
+      for m in selected_months:
+        entries.append({"id": uid, "month": m, "amount": amts[0]})
+    else:
+      for idx, m in enumerate(selected_months):
+        if idx < len(amts):
+          entries.append({"id": uid, "month": m, "amount": amts[idx]})
+
+  return entries
+
+
 @bot.message_handler(func=lambda m: True)
 def on_text(message):
   chat_id = message.chat.id
@@ -355,7 +446,7 @@ def on_text(message):
     if step == "find_id":
       parts = text.split()
       uid = parts[0]
-      month = MONTH_ALIASES.get(parts[1].lower()) if len(parts) > 1 else None
+      month = normalize_month(parts[1]) if len(parts) > 1 else None
       res = post_sheet({"action": "find", "id": uid, "month": month})
       user_state.pop(chat_id, None)
       if not res.get("ok"):
@@ -372,16 +463,25 @@ def on_text(message):
       )
 
     elif step == "bill_id_amt":
-      parts = text.split(maxsplit=1)
+      parts = text.split()
       if len(parts) < 2:
         bot.send_message(
             chat_id,
-            "⚠️ আইডি এবং টাকা দুটোই দিন। যেমন: `28001 500`",
+            "⚠️ আইডি এবং টাকা দিন। যেমন: `28001 500` অথবা `28001 500 feb`",
             parse_mode="Markdown",
         )
         return
-      uid, amt = parts[0], parts[1].strip()
+      uid = parts[0]
       month = st["month"]
+      amt = None
+      for t in parts[1:]:
+        m_override = normalize_month(t)
+        if m_override:
+          month = m_override
+        elif is_amount(t) and amt is None:
+          amt = t.replace(",", "").strip()
+      if amt is None:
+        amt = parts[1].strip()
       res = post_sheet(
           {"action": "bill", "id": uid, "month": month, "amount": amt}
       )
@@ -404,22 +504,11 @@ def on_text(message):
       lines = [x.strip() for x in text.splitlines() if x.strip()]
       items = []
       for line in lines:
-        p = line.split()
-        if len(p) < 2:
-          continue
-        uid = p[0]
-        amts = p[1:]
-        if len(amts) == 1:
-          for m in selected_months:
-            items.append({"id": uid, "month": m, "amount": amts[0]})
-        else:
-          for idx, m in enumerate(selected_months):
-            if idx < len(amts):
-              items.append({"id": uid, "month": m, "amount": amts[idx]})
+        items.extend(parse_mbill_line(line, selected_months))
       if not items:
         bot.send_message(
             chat_id,
-            "⚠️ সঠিক ফরম্যাটে দিন:\n`28001 500`\n`28002 600`",
+            "⚠️ সঠিক ফরম্যাটে দিন:\n`28353 500 feb`\n`28354 800 jan`\n`28355 800000 apr`",
             parse_mode="Markdown",
         )
         return
@@ -438,7 +527,8 @@ def on_text(message):
           for x in res.get("results", [])
           if not x.get("ok")
       ]
-      chosen_text = ", ".join(MONTH_BN[x] for x in selected_months)
+      used_months = sorted({x["month"] for x in items})
+      chosen_text = ", ".join(MONTH_BN.get(x, x.upper()) for x in used_months)
       reply = f"✅ [নেট বিল] {done}/{len(items)} এন্ট্রি আপডেট হয়েছে ({chosen_text})।"
       if failed:
         reply += "\n❌ ব্যর্থ:\n" + "\n".join(failed)
