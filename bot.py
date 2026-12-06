@@ -105,6 +105,30 @@ def month_keyboard(prefix):
   return kb
 
 
+def multi_month_keyboard(selected_months):
+  kb = types.InlineKeyboardMarkup(row_width=3)
+  btns = []
+  for m in MONTHS:
+    mark = "✅ " if m in selected_months else ""
+    btns.append(
+        types.InlineKeyboardButton(
+            f"{mark}{MONTH_BN[m]} ({m.upper()})",
+            callback_data=f"mtoggle:{m}",
+        )
+    )
+  kb.add(*btns)
+  kb.add(
+      types.InlineKeyboardButton(
+          "✔️ সিলেক্টেড মাস দিয়ে এগিয়ে যান", callback_data="mdone"
+      )
+  )
+  kb.add(
+      types.InlineKeyboardButton("🔄 রিসেট", callback_data="mreset"),
+      types.InlineKeyboardButton("⬅️ মূল মেনু", callback_data="back_menu"),
+  )
+  return kb
+
+
 def edit_field_keyboard():
   kb = types.InlineKeyboardMarkup(row_width=2)
   kb.add(
@@ -198,22 +222,63 @@ def on_callback(call):
     )
 
   elif data == "menu_mbill":
-    user_state[chat_id] = {"step": "mbill_month"}
+    user_state[chat_id] = {"step": "mbill_months", "months": []}
     bot.edit_message_text(
-        "📋 কোন মাসের মাল্টি বিল দেবেন?",
+        "📋 এক বা একাধিক মাস সিলেক্ট করুন, তারপর নিচের বাটনে চাপুন:",
         chat_id,
         call.message.message_id,
-        reply_markup=month_keyboard("mbmonth"),
+        reply_markup=multi_month_keyboard([]),
     )
 
-  elif data.startswith("mbmonth:"):
-    month = data.split(":", 1)[1]
-    user_state[chat_id] = {"step": "mbill_list", "month": month}
-    m_label = f"{MONTH_BN[month]} ({month.upper()})"
+  elif data.startswith("mtoggle:"):
+    m = data.split(":", 1)[1]
+    st = user_state.get(chat_id)
+    if not st or st.get("step") != "mbill_months":
+      st = {"step": "mbill_months", "months": []}
+      user_state[chat_id] = st
+    selected = st["months"]
+    if m in selected:
+      selected.remove(m)
+    else:
+      selected.append(m)
+    chosen_text = (
+        ", ".join(f"{MONTH_BN[x]} ({x.upper()})" for x in selected)
+        if selected
+        else "কোনো মাস সিলেক্ট করা হয়নি"
+    )
+    bot.edit_message_text(
+        f"📋 সিলেক্টেড মাস: **{chosen_text}**\nআরও মাস সিলেক্ট করুন বা এগিয়ে যান:",
+        chat_id,
+        call.message.message_id,
+        reply_markup=multi_month_keyboard(selected),
+        parse_mode="Markdown",
+    )
+
+  elif data == "mreset":
+    user_state[chat_id] = {"step": "mbill_months", "months": []}
+    bot.edit_message_text(
+        "📋 সিলেকশন রিসেট হয়েছে। এক বা একাধিক মাস সিলেক্ট করুন:",
+        chat_id,
+        call.message.message_id,
+        reply_markup=multi_month_keyboard([]),
+    )
+
+  elif data == "mdone":
+    st = user_state.get(chat_id)
+    selected = st.get("months", []) if st else []
+    if not selected:
+      bot.answer_callback_query(
+          call.id, "⚠️ অন্তত ১টি মাস সিলেক্ট করুন!", show_alert=True
+      )
+      return
+    st["step"] = "mbill_list"
+    chosen_text = ", ".join(f"{MONTH_BN[x]} ({x.upper()})" for x in selected)
     bot.send_message(
         chat_id,
-        f"📋 মাস: **{m_label}**\nপ্রতি লাইনে আইডি এবং টাকা লিখুন:\n"
-        "`28001 500`\n`28002 600`",
+        f"📋 মাস: **{chosen_text}**\n"
+        "প্রতি লাইনে আইডি এবং টাকা লিখুন:\n"
+        "• সব মাসে একই টাকা: `28001 500`\n"
+        "• মাস অনুযায়ী আলাদা টাকা: `28001 500 600`",
         parse_mode="Markdown",
     )
 
@@ -335,13 +400,22 @@ def on_text(message):
         )
 
     elif step == "mbill_list":
-      month = st["month"]
+      selected_months = st.get("months", [])
       lines = [x.strip() for x in text.splitlines() if x.strip()]
       items = []
       for line in lines:
-        p = line.split(maxsplit=1)
-        if len(p) == 2:
-          items.append({"id": p[0], "month": month, "amount": p[1].strip()})
+        p = line.split()
+        if len(p) < 2:
+          continue
+        uid = p[0]
+        amts = p[1:]
+        if len(amts) == 1:
+          for m in selected_months:
+            items.append({"id": uid, "month": m, "amount": amts[0]})
+        else:
+          for idx, m in enumerate(selected_months):
+            if idx < len(amts):
+              items.append({"id": uid, "month": m, "amount": amts[idx]})
       if not items:
         bot.send_message(
             chat_id,
@@ -364,7 +438,8 @@ def on_text(message):
           for x in res.get("results", [])
           if not x.get("ok")
       ]
-      reply = f"✅ [নেট বিল] {done}/{len(items)} আপডেট হয়েছে ({MONTH_BN[month]})।"
+      chosen_text = ", ".join(MONTH_BN[x] for x in selected_months)
+      reply = f"✅ [নেট বিল] {done}/{len(items)} এন্ট্রি আপডেট হয়েছে ({chosen_text})।"
       if failed:
         reply += "\n❌ ব্যর্থ:\n" + "\n".join(failed)
       bot.send_message(chat_id, reply, reply_markup=main_menu_keyboard())
