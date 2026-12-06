@@ -2,6 +2,7 @@ import os
 from dotenv import load_dotenv
 import requests
 import telebot
+from telebot import types
 
 load_dotenv()
 
@@ -9,28 +10,65 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 WEB_APP_URL = os.getenv("WEB_APP_URL")
 
 if not BOT_TOKEN or not WEB_APP_URL:
-  raise RuntimeError(".env file-e BOT_TOKEN ebong WEB_APP_URL set korun.")
+  raise RuntimeError(".env ফাইলে BOT_TOKEN এবং WEB_APP_URL সেট করুন।")
 
-MONTHS = {
+MONTHS = [
     "jan",
-    "ian",
     "feb",
     "mar",
     "apr",
-    "app",
     "may",
     "jun",
-    "iun",
     "jul",
     "aug",
     "sep",
-    "sap",
     "oct",
     "nov",
     "dec",
+]
+
+MONTH_BN = {
+    "jan": "জানুয়ারি",
+    "feb": "ফেব্রুয়ারি",
+    "mar": "মার্চ",
+    "apr": "এপ্রিল",
+    "may": "মে",
+    "jun": "জুন",
+    "jul": "জুলাই",
+    "aug": "আগস্ট",
+    "sep": "সেপ্টেম্বর",
+    "oct": "অক্টোবর",
+    "nov": "নভেম্বর",
+    "dec": "ডিসেম্বর",
+}
+
+MONTH_ALIASES = {
+    "jan": "jan",
+    "ian": "jan",
+    "feb": "feb",
+    "mar": "mar",
+    "apr": "apr",
+    "app": "apr",
+    "may": "may",
+    "jun": "jun",
+    "iun": "jun",
+    "jul": "jul",
+    "aug": "aug",
+    "sep": "sep",
+    "sap": "sep",
+    "oct": "oct",
+    "nov": "nov",
+    "dec": "dec",
+}
+
+FIELD_BN = {
+    "name": "নাম",
+    "mob": "মোবাইল",
+    "address": "ঠিকানা",
 }
 
 bot = telebot.TeleBot(BOT_TOKEN)
+user_state = {}
 
 
 def post_sheet(payload):
@@ -39,127 +77,336 @@ def post_sheet(payload):
   return r.json()
 
 
-# 1. FIND: /find 28001  OR  /find 28001 nov
-@bot.message_handler(commands=["find"])
-def cmd_find(message):
-  parts = message.text.split()
-  if len(parts) < 2:
-    bot.reply_to(message, "Niyom: /find 28001 [month]")
-    return
+def main_menu_keyboard():
+  kb = types.InlineKeyboardMarkup(row_width=2)
+  kb.add(
+      types.InlineKeyboardButton("🔍 ইউজার খুঁজুন", callback_data="menu_find"),
+      types.InlineKeyboardButton("💵 সিঙ্গেল বিল", callback_data="menu_bill"),
+      types.InlineKeyboardButton("📋 মাল্টি বিল", callback_data="menu_mbill"),
+      types.InlineKeyboardButton(
+          "✏️ তথ্য/বিল এডিট", callback_data="menu_edit"
+      ),
+  )
+  return kb
 
-  uid = parts[1]
-  month = parts[2].lower() if len(parts) > 2 else None
-  res = post_sheet({"action": "find", "id": uid, "month": month})
-  if not res.get("ok"):
-    bot.reply_to(message, f"❌ {res.get('msg')}")
-    return
 
+def month_keyboard(prefix):
+  kb = types.InlineKeyboardMarkup(row_width=3)
+  btns = [
+      types.InlineKeyboardButton(
+          f"{MONTH_BN[m]} ({m.upper()})", callback_data=f"{prefix}:{m}"
+      )
+      for m in MONTHS
+  ]
+  kb.add(*btns)
+  kb.add(
+      types.InlineKeyboardButton("⬅️ মূল মেনু", callback_data="back_menu")
+  )
+  return kb
+
+
+def edit_field_keyboard():
+  kb = types.InlineKeyboardMarkup(row_width=2)
+  kb.add(
+      types.InlineKeyboardButton("👤 নাম", callback_data="efield:name"),
+      types.InlineKeyboardButton("📱 মোবাইল", callback_data="efield:mob"),
+      types.InlineKeyboardButton("📍 ঠিকানা", callback_data="efield:address"),
+      types.InlineKeyboardButton(
+          "🗓️ মাসের বিল", callback_data="efield:month"
+      ),
+      types.InlineKeyboardButton("⬅️ মূল মেনু", callback_data="back_menu"),
+  )
+  return kb
+
+
+def format_find_reply(res, month=None):
   msg = (
-      f"ID: {res['id']}\n"
-      f"Name: {res['name']}\n"
-      f"Mob: {res['mob']}\n"
-      f"Address: {res['address']}\n"
+      f"🆔 আইডি: {res['id']}\n"
+      f"👤 নাম: {res['name']}\n"
+      f"📱 মোবাইল: {res['mob']}\n"
+      f"📍 ঠিকানা: {res['address']}\n"
   )
   if month:
-    msg += f"{month.upper()} Bill: {res['selectedBill']}"
+    m_label = f"{MONTH_BN.get(month, month.upper())} ({month.upper()})"
+    msg += f"💵 {m_label} বিল: {res.get('selectedBill', '')}"
   else:
-    m = res["months"]
+    m = res.get("months", {})
     msg += (
-        f"Dec Bill: {m['dec']}\n"
-        f"Jan-Jun: {m['jan']} | {m['feb']} | {m['mar']} | {m['apr']} |"
-        f" {m['may']} | {m['jun']}\n"
-        f"Jul-Dec: {m['jul']} | {m['aug']} | {m['sep']} | {m['oct']} |"
-        f" {m['nov']} | {m['dec']}"
+        f"💵 ডিসেম্বর বিল: {m.get('dec', '')}\n"
+        f"জান-জুন: {m.get('jan', '')} | {m.get('feb', '')} | {m.get('mar', '')}"
+        f" | {m.get('apr', '')} | {m.get('may', '')} | {m.get('jun', '')}\n"
+        f"জুল-ডিসে: {m.get('jul', '')} | {m.get('aug', '')} |"
+        f" {m.get('sep', '')} | {m.get('oct', '')} | {m.get('nov', '')} |"
+        f" {m.get('dec', '')}"
     )
-  bot.reply_to(message, msg)
+  return msg
 
 
-# 2. SINGLE BILL ENTRY: /bill 28001 500  OR  /bill 28001 nov 500
-@bot.message_handler(commands=["bill"])
-def cmd_bill(message):
-  parts = message.text.split()
-  if len(parts) < 3:
-    bot.reply_to(
-        message,
-        "Niyom:\n/bill <ID> <amount>\nba\n/bill <ID> <month> <amount>",
-    )
-    return
-
-  uid = parts[1]
-  if len(parts) >= 4 and parts[2].lower() in MONTHS:
-    month = parts[2].lower()
-    amt = " ".join(parts[3:])
-  else:
-    month = "dec"
-    amt = " ".join(parts[2:])
-
-  res = post_sheet({"action": "bill", "id": uid, "month": month, "amount": amt})
-  if res.get("ok"):
-    bot.reply_to(message, f"✅ [net bil] {uid} | {month.upper()} -> {amt}")
-  else:
-    bot.reply_to(message, f"❌ {res.get('msg')}")
-
-
-# 3. MULTIPLE BILL ENTRY:
-# /mbill
-# 28001 500
-# 28002 600
-@bot.message_handler(commands=["mbill"])
-def cmd_mbill(message):
-  lines = [x.strip() for x in message.text.strip().splitlines() if x.strip()]
-  if len(lines) < 2:
-    bot.reply_to(
-        message,
-        "Niyom:\n/mbill [month]\n28001 500\n28002 600",
-    )
-    return
-
-  header = lines[0].split()
-  month = (
-      header[1].lower()
-      if len(header) >= 2 and header[1].lower() in MONTHS
-      else "dec"
+@bot.message_handler(commands=["start", "menu"])
+def cmd_start(message):
+  user_state.pop(message.chat.id, None)
+  bot.send_message(
+      message.chat.id,
+      "📊 **নেট বিল মেনু** — যা করতে চান নিচের বাটনে চাপুন:",
+      reply_markup=main_menu_keyboard(),
+      parse_mode="Markdown",
   )
 
-  items = []
-  for line in lines[1:]:
-    p = line.split(maxsplit=1)
-    if len(p) == 2:
-      items.append({"id": p[0], "month": month, "amount": p[1]})
 
-  res = post_sheet({"action": "multi_bill", "items": items})
-  if not res.get("ok"):
-    bot.reply_to(message, f"❌ {res.get('msg')}")
-    return
+@bot.callback_query_handler(func=lambda call: True)
+def on_callback(call):
+  chat_id = call.message.chat.id
+  data = call.data
+  bot.answer_callback_query(call.id)
 
-  done = sum(1 for x in res.get("results", []) if x.get("ok"))
-  failed = [
-      f"{x['id']} ({x.get('reason')})"
-      for x in res.get("results", [])
-      if not x.get("ok")
-  ]
-  reply = f"✅ [net bil] {done}/{len(items)} updated ({month.upper()})."
-  if failed:
-    reply += "\n❌ Failed:\n" + "\n".join(failed)
-  bot.reply_to(message, reply)
-
-
-# 4. EDIT: /edit 28001 dec 550  OR  /edit 28001 mob 017...  OR  /edit 28001 name New Name
-@bot.message_handler(commands=["edit"])
-def cmd_edit(message):
-  parts = message.text.split(maxsplit=3)
-  if len(parts) < 4:
-    bot.reply_to(
-        message,
-        "Niyom: /edit <ID> <name|mob|address|month> <new_value>",
+  if data == "back_menu":
+    user_state.pop(chat_id, None)
+    bot.edit_message_text(
+        "📊 **নেট বিল মেনু** — যা করতে চান নিচের বাটনে চাপুন:",
+        chat_id,
+        call.message.message_id,
+        reply_markup=main_menu_keyboard(),
+        parse_mode="Markdown",
     )
     return
-  uid, field, val = parts[1], parts[2], parts[3].strip('"')
-  res = post_sheet({"action": "edit", "id": uid, "field": field, "value": val})
-  if res.get("ok"):
-    bot.reply_to(message, f"✅ [net bil] Edited {uid} [{field}] -> {val}")
-  else:
-    bot.reply_to(message, f"❌ {res.get('msg')}")
+
+  if data == "menu_find":
+    user_state[chat_id] = {"step": "find_id"}
+    bot.send_message(
+        chat_id,
+        "🔍 ইউজার আইডি লিখুন (যেমন: `28001` অথবা `28001 nov`):",
+        parse_mode="Markdown",
+    )
+
+  elif data == "menu_bill":
+    user_state[chat_id] = {"step": "bill_month"}
+    bot.edit_message_text(
+        "💵 কোন মাসের সিঙ্গেল বিল দেবেন?",
+        chat_id,
+        call.message.message_id,
+        reply_markup=month_keyboard("bmonth"),
+    )
+
+  elif data.startswith("bmonth:"):
+    month = data.split(":", 1)[1]
+    user_state[chat_id] = {"step": "bill_id_amt", "month": month}
+    m_label = f"{MONTH_BN[month]} ({month.upper()})"
+    bot.send_message(
+        chat_id,
+        f"💵 মাস: **{m_label}**\nআইডি এবং টাকা লিখুন (যেমন: `28001 500`):",
+        parse_mode="Markdown",
+    )
+
+  elif data == "menu_mbill":
+    user_state[chat_id] = {"step": "mbill_month"}
+    bot.edit_message_text(
+        "📋 কোন মাসের মাল্টি বিল দেবেন?",
+        chat_id,
+        call.message.message_id,
+        reply_markup=month_keyboard("mbmonth"),
+    )
+
+  elif data.startswith("mbmonth:"):
+    month = data.split(":", 1)[1]
+    user_state[chat_id] = {"step": "mbill_list", "month": month}
+    m_label = f"{MONTH_BN[month]} ({month.upper()})"
+    bot.send_message(
+        chat_id,
+        f"📋 মাস: **{m_label}**\nপ্রতি লাইনে আইডি এবং টাকা লিখুন:\n"
+        "`28001 500`\n`28002 600`",
+        parse_mode="Markdown",
+    )
+
+  elif data == "menu_edit":
+    user_state[chat_id] = {"step": "edit_id"}
+    bot.send_message(
+        chat_id,
+        "✏️ যে ইউজারের তথ্য বা বিল বদলাবেন তার আইডি লিখুন (যেমন: `28001`):",
+        parse_mode="Markdown",
+    )
+
+  elif data.startswith("efield:"):
+    field = data.split(":", 1)[1]
+    st = user_state.get(chat_id)
+    if not st or "id" not in st:
+      bot.send_message(
+          chat_id, "⚠️ আগে আইডি দিন। `/start` দিয়ে আবার শুরু করুন।"
+      )
+      return
+    st["field"] = field
+    if field == "month":
+      st["step"] = "edit_month_pick"
+      bot.edit_message_text(
+          f"✏️ আইডি **{st['id']}** — কোন মাসের বিল বদলাবেন?",
+          chat_id,
+          call.message.message_id,
+          reply_markup=month_keyboard("emonth"),
+          parse_mode="Markdown",
+      )
+    else:
+      st["step"] = "edit_value"
+      f_label = FIELD_BN.get(field, field)
+      bot.send_message(
+          chat_id,
+          f"✏️ আইডি **{st['id']}** এর নতুন **{f_label}** লিখুন:",
+          parse_mode="Markdown",
+      )
+
+  elif data.startswith("emonth:"):
+    month = data.split(":", 1)[1]
+    st = user_state.get(chat_id)
+    if not st or "id" not in st:
+      bot.send_message(
+          chat_id, "⚠️ আগে আইডি দিন। `/start` দিয়ে আবার শুরু করুন।"
+      )
+      return
+    st["field"] = month
+    st["step"] = "edit_value"
+    m_label = f"{MONTH_BN[month]} ({month.upper()})"
+    bot.send_message(
+        chat_id,
+        f"✏️ আইডি **{st['id']}** এর **{m_label}** বিলের নতুন টাকা লিখুন:",
+        parse_mode="Markdown",
+    )
+
+
+@bot.message_handler(func=lambda m: True)
+def on_text(message):
+  chat_id = message.chat.id
+  st = user_state.get(chat_id)
+  text = (message.text or "").strip()
+
+  if not st:
+    bot.send_message(
+        chat_id,
+        "মেনু পেতে `/start` লিখুন অথবা বাটনে চাপুন:",
+        reply_markup=main_menu_keyboard(),
+    )
+    return
+
+  step = st.get("step")
+
+  try:
+    if step == "find_id":
+      parts = text.split()
+      uid = parts[0]
+      month = MONTH_ALIASES.get(parts[1].lower()) if len(parts) > 1 else None
+      res = post_sheet({"action": "find", "id": uid, "month": month})
+      user_state.pop(chat_id, None)
+      if not res.get("ok"):
+        bot.send_message(
+            chat_id,
+            f"❌ {res.get('msg')}",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+      bot.send_message(
+          chat_id,
+          format_find_reply(res, month),
+          reply_markup=main_menu_keyboard(),
+      )
+
+    elif step == "bill_id_amt":
+      parts = text.split(maxsplit=1)
+      if len(parts) < 2:
+        bot.send_message(
+            chat_id,
+            "⚠️ আইডি এবং টাকা দুটোই দিন। যেমন: `28001 500`",
+            parse_mode="Markdown",
+        )
+        return
+      uid, amt = parts[0], parts[1].strip()
+      month = st["month"]
+      res = post_sheet(
+          {"action": "bill", "id": uid, "month": month, "amount": amt}
+      )
+      user_state.pop(chat_id, None)
+      if res.get("ok"):
+        bot.send_message(
+            chat_id,
+            f"✅ [নেট বিল] {uid} | {MONTH_BN[month]} -> {amt}",
+            reply_markup=main_menu_keyboard(),
+        )
+      else:
+        bot.send_message(
+            chat_id,
+            f"❌ {res.get('msg')}",
+            reply_markup=main_menu_keyboard(),
+        )
+
+    elif step == "mbill_list":
+      month = st["month"]
+      lines = [x.strip() for x in text.splitlines() if x.strip()]
+      items = []
+      for line in lines:
+        p = line.split(maxsplit=1)
+        if len(p) == 2:
+          items.append({"id": p[0], "month": month, "amount": p[1].strip()})
+      if not items:
+        bot.send_message(
+            chat_id,
+            "⚠️ সঠিক ফরম্যাটে দিন:\n`28001 500`\n`28002 600`",
+            parse_mode="Markdown",
+        )
+        return
+      res = post_sheet({"action": "multi_bill", "items": items})
+      user_state.pop(chat_id, None)
+      if not res.get("ok"):
+        bot.send_message(
+            chat_id,
+            f"❌ {res.get('msg')}",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+      done = sum(1 for x in res.get("results", []) if x.get("ok"))
+      failed = [
+          f"{x['id']} ({x.get('reason')})"
+          for x in res.get("results", [])
+          if not x.get("ok")
+      ]
+      reply = f"✅ [নেট বিল] {done}/{len(items)} আপডেট হয়েছে ({MONTH_BN[month]})।"
+      if failed:
+        reply += "\n❌ ব্যর্থ:\n" + "\n".join(failed)
+      bot.send_message(chat_id, reply, reply_markup=main_menu_keyboard())
+
+    elif step == "edit_id":
+      uid = text.split()[0]
+      st["id"] = uid
+      st["step"] = "edit_field_pick"
+      bot.send_message(
+          chat_id,
+          f"✏️ আইডি **{uid}** — কী বদলাবেন?",
+          reply_markup=edit_field_keyboard(),
+          parse_mode="Markdown",
+      )
+
+    elif step == "edit_value":
+      uid = st["id"]
+      field = st["field"]
+      val = text.strip('"')
+      res = post_sheet(
+          {"action": "edit", "id": uid, "field": field, "value": val}
+      )
+      user_state.pop(chat_id, None)
+      f_label = FIELD_BN.get(field, MONTH_BN.get(field, field))
+      if res.get("ok"):
+        bot.send_message(
+            chat_id,
+            f"✅ [নেট বিল] {uid} [{f_label}] -> {val}",
+            reply_markup=main_menu_keyboard(),
+        )
+      else:
+        bot.send_message(
+            chat_id,
+            f"❌ {res.get('msg')}",
+            reply_markup=main_menu_keyboard(),
+        )
+
+  except Exception as e:
+    user_state.pop(chat_id, None)
+    bot.send_message(
+        chat_id, f"❌ সমস্যা হয়েছে: {e}", reply_markup=main_menu_keyboard()
+    )
 
 
 print("Bot running...")
